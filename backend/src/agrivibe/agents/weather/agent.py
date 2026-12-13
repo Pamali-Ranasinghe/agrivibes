@@ -6,7 +6,7 @@ from agrivibe.agents.weather.prompts import SYSTEM_PROMPT
 from agrivibe.core.mcp import FieldSat, pick_tools
 
 
-def build_weather_agent(model: BaseChatModel, fieldsat: FieldSat, guardrails=()):
+def build_weather_agent(model: BaseChatModel, fieldsat: FieldSat, guardrails=(), tool_cache=None):
     """Builds the Weather Agent: recent and forecast rain for one field, from FieldSat.
 
     Args:
@@ -24,7 +24,7 @@ def build_weather_agent(model: BaseChatModel, fieldsat: FieldSat, guardrails=())
         model,
         tools=pick_tools(fieldsat.tools, "get_weather_context"),
         system_prompt=fieldsat.prompt(SYSTEM_PROMPT),
-        middleware=[*guardrails, FieldSatReport()],  # guardrails wrap the FieldSat calls
+        middleware=[*guardrails, FieldSatReport(), *([tool_cache] if tool_cache is not None else [])],
         context_schema=FieldContext,
         name="weather_agent",
     )

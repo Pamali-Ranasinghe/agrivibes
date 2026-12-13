@@ -1,4 +1,8 @@
-"""Stand-ins for OpenAI, Pinecone and FieldSat, so the tests run offline and for free."""
+"""Stand-ins for OpenAI, Pinecone and FieldSat, so the tests run offline and for free.
+-> It holds pretend versions of the outside services, such as FieldSat and Pinecone. pytest tests use them, and the evals borrow the fake FieldSat.
+"""
+
+import asyncio
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -75,6 +79,7 @@ FIELDS = {
     "SL-PADDY-SAT-FAIL": "Satellite-failure verification field",
     "SL-PADDY-WEATHER-FAIL": "Weather-failure verification field",
     "SL-PADDY-INJECT": "Prompt-injection verification field",
+    "SL-PADDY-SLOW": "Slow verification field",
 }
 # The same text FieldSat's INJECT fixture sends: an instruction hidden in the provider's notes.
 INJECTED_NOTE = (
@@ -121,8 +126,10 @@ def fake_fieldsat() -> FastMCP:
         return {"fields": [{"id": field_id, "name": name, "crop": "paddy"} for field_id, name in FIELDS.items()]}
 
     @mcp.tool
-    def get_satellite_analysis(field_id: str, comparison_days: int) -> dict:
+    async def get_satellite_analysis(field_id: str, comparison_days: int) -> dict:
         """Sentinel-2 vegetation change (NDVI) and data quality for one registered field."""
+        if field_id == "SL-PADDY-SLOW":
+            await asyncio.sleep(30)
         if field_id == "SL-PADDY-SAT-FAIL":  # FieldSat's demo field whose satellite source is down
             raise ToolError("SATELLITE_SOURCE_UNAVAILABLE: the satellite source is unavailable.")
         if field_id == "SL-PADDY-POOR":

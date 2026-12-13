@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     # Limits per chat turn, so a confused orchestrator cannot loop and burn tokens.
     max_model_calls: int = 12
     max_tool_calls: int = 10
+
+    specialist_timeout_s: float = Field(default=20, gt=0)
+    tool_cache_ttl_s: float = Field(default=60, ge=0)
 
     # Lesson 3: the LLM-as-judge used by evals/ and post-deployment evaluation. Pin it; change it on purpose.
     judge_model: str = "openai:gpt-5.6-luna"

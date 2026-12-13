@@ -9,9 +9,21 @@ the page is up to the presenters.
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
+
+DocumentCategory = Literal["cultivation_guide", "policy", "farm_record"]
+
+
+class IndexResponse(BaseModel):
+    """The result of indexing one PDF."""
+
+    doc_id: str
+    filename: str
+    category: DocumentCategory
+    pages: int
+    chunks: int
 
 
 class Source(BaseModel):

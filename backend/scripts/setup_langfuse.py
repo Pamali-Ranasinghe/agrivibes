@@ -1,4 +1,5 @@
 """Add the Lesson 3 model's missing prices to self-hosted Langfuse (safe to re-run).
+-> Configures model pricing in Langfuse - model’s token and cache pricing definition if missing. 
 
 Run with the same Langfuse settings as the backend:
     uv run python scripts/setup_langfuse.py

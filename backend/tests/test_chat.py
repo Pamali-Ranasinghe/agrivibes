@@ -27,7 +27,9 @@ def calls(*tool_calls):
     )
 
 
-def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
+def use_orchestrator(
+    vector_store, settings=None, moderate=None, timeout_s=20, agent_overrides=None, **replies
+):
     """Builds the real agents, each with a scripted model, and puts them behind POST /chat.
 
     Pass `settings` to add the guardrails those settings ask for (Lesson 3), and `moderate`
@@ -40,16 +42,22 @@ def use_orchestrator(vector_store, settings=None, moderate=None, **replies):
     models = {name: ScriptedChatModel(replies=list(replies.get(name, []))) for name in names}
     fieldsat = asyncio.run(load_fake_fieldsat())
     specialist_guards = specialist_guardrails(settings) if settings else []
+    agent_overrides = agent_overrides or {}
     agent = build_orchestrator(
         models["orchestrator"],
         fieldsat,
-        build_weather_agent(models["weather"], fieldsat, specialist_guards),
-        build_farm_context_agent(models["farm_context"], fieldsat, specialist_guards),
-        build_fieldoracle_agent(models["knowledge"], vector_store),
-        build_advisory_agent(models["advisory"], advisory_guardrails(settings) if settings else []),
+        agent_overrides.get("weather") or build_weather_agent(models["weather"], fieldsat, specialist_guards),
+        agent_overrides.get("farm_context") or build_farm_context_agent(
+            models["farm_context"], fieldsat, specialist_guards
+        ),
+        agent_overrides.get("knowledge") or build_fieldoracle_agent(models["knowledge"], vector_store),
+        agent_overrides.get("advisory") or build_advisory_agent(
+            models["advisory"], advisory_guardrails(settings) if settings else []
+        ),
         checkpointer=InMemorySaver(),
         store=InMemoryStore(),
         guardrails=orchestrator_guardrails(settings, moderate) if settings else [],
+        specialist_timeout_s=timeout_s,
     )
     service = ChatService(agent)
     app.dependency_overrides[get_chat_service] = lambda: service
@@ -85,6 +93,7 @@ def test_field_state_question_calls_two_specialists_in_parallel(client, vector_s
 
     assert body["tools_called"] == ["save_requirements", "ask_farm_context_agent", "ask_weather_agent"]
     assert body["answer"].startswith("Your field got less green")
+    assert body["missing"] == []
 
 
 def test_knowledge_question_returns_fieldoracle_citations(client, vector_store):
@@ -128,8 +137,36 @@ def test_a_failing_specialist_does_not_end_the_chat(client, vector_store):
 
     body = chat(client, "Has it rained on my Minneriya field?")
 
-    assert body["answer"] == "The weather data is unavailable right now."
+    assert body["answer"].startswith("The weather data is unavailable right now.")
+    assert "couldn't retrieve the weather information" in body["answer"]
+    assert body["missing"] == ["weather"]
     assert body["findings"]["weather"]["summary"].startswith("This agent failed")
+    assert body["findings"]["weather"]["data"] == {}
+
+
+def test_a_timed_out_specialist_is_reported_without_ending_the_chat(client, vector_store):
+    class SlowWeatherAgent:
+        name = "weather_agent"
+
+        async def ainvoke(self, *args, **kwargs):
+            await asyncio.sleep(0.1)
+
+    use_orchestrator(
+        vector_store,
+        timeout_s=0.01,
+        agent_overrides={"weather": SlowWeatherAgent()},
+        orchestrator=[
+            calls(("save_requirements", REQUIREMENTS)),
+            calls(("ask_weather_agent", {"task": "Rain last week"})),
+            AIMessage(content="I will answer with the information available."),
+        ],
+    )
+
+    body = chat(client, "Has it rained on my Minneriya field?")
+
+    assert body["missing"] == ["weather"]
+    assert "couldn't retrieve the weather information" in body["answer"]
+    assert "specialist_missing" not in body["guardrails"]
     assert body["findings"]["weather"]["data"] == {}
 
 
