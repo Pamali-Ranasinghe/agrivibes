@@ -1,4 +1,5 @@
 """Configure three native Langfuse online judges for Lesson 3. Safe to re-run.
+-> configure AI quality evaluators.
 
 Run with the backend's Langfuse settings and OpenAI key. Does not overwrite an
 existing evaluator, rule, or LLM connection. All final production chat turns are

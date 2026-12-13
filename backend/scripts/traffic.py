@@ -1,4 +1,5 @@
 """Play twenty farmers: send a mix of real-looking questions to a running AgriVibe (Lesson 3, post-deployment).
+-> production style chat traffic - It is mainly for post-deployment testing and creating Langfuse traces
 
     uv run python scripts/traffic.py --url http://localhost:8200
 

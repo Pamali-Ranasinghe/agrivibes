@@ -1,4 +1,5 @@
 """Run one specialist agent from the terminal, before the API uses it.
+   -> Tests one specialist agent directly, without going through the orchestrator: weather and farm_context agents
 
 Start FieldSat first, in your Level 6 Lesson 3 repo:
     uv run fieldsat --demo --transport http --port 8001

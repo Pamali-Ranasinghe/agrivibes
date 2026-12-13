@@ -71,14 +71,27 @@ class ChatService:
         )
         if self.observability is not None and trace_id is not None:
             self.observability.record_events(trace_id, events)
+        missing = sorted({detail for name, detail in events if name == "specialist_missing"})
+        answer = result["messages"][-1].text
+        if missing:
+            labels = {
+                "weather": "weather information",
+                "farm_context": "satellite field information",
+                "knowledge": "agricultural document information",
+                "advisory": "advisory information",
+            }
+            notices = [f"I couldn't retrieve the {labels.get(name, name.replace('_', ' '))}." for name in missing]
+            if not all(notice.casefold() in answer.casefold() for notice in notices):
+                answer = f"{answer.rstrip()}\n\n{' '.join(notices)}"
         return ChatResponse(
             message=message,
             user_id=user_id,
             thread_id=thread_id,
-            answer=result["messages"][-1].text,
+            answer=answer,
             tools_called=tools_called(current_turn(result["messages"])),
             requirements=result.get("requirements"),
             findings=result.get("findings") or {},
+            missing=missing,
             trace_id=trace_id,
-            guardrails=sorted({name for name, _ in events}),
+            guardrails=sorted({name for name, _ in events if name != "specialist_missing"}),
         )

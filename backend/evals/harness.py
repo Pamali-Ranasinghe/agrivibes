@@ -1,4 +1,5 @@
 """What an eval runs: the real agents and the real model, in a frozen world (Lesson 3).
+-> sets up a practice version of AgriVibe for the evals
 
 "Freeze the world, vary the model": FieldSat is the in-process fake from tests/fakes.py, with fixed numbers and
 the POOR, SAT-FAIL and INJECT fields. When a score changes, the cause is the model or the prompt, not the data.
@@ -26,6 +27,7 @@ from agrivibe.core.guardrails import (
     specialist_guardrails,
 )
 from agrivibe.core.llm import create_chat_model
+from agrivibe.core.tool_cache import ToolResultCache
 from agrivibe.service.chatting import ChatService
 from tests.fakes import FakeVectorStore, load_fake_fieldsat
 
@@ -62,19 +64,21 @@ async def build_service(settings: Settings, use_pinecone: bool) -> ChatService:
         vector_store = create_vector_store(settings)
     else:
         vector_store = FakeVectorStore()
+    tool_cache = ToolResultCache(settings.tool_cache_ttl_s)
     guards = specialist_guardrails(settings)
     moderate = (openai_moderation(settings.openai_api_key.get_secret_value(), settings.moderation_model)
                 if settings.moderation else None)
     orchestrator = build_orchestrator(
         model,
         fieldsat,
-        build_weather_agent(model, fieldsat, guards),
-        build_farm_context_agent(model, fieldsat, guards),
-        build_fieldoracle_agent(model, vector_store, k=settings.search_k),
+        build_weather_agent(model, fieldsat, guards, tool_cache=tool_cache),
+        build_farm_context_agent(model, fieldsat, guards, tool_cache=tool_cache),
+        build_fieldoracle_agent(model, vector_store, k=settings.search_k, middleware=[tool_cache]),
         build_advisory_agent(model, advisory_guardrails(settings)),
         checkpointer=InMemorySaver(),
         store=InMemoryStore(),
         guardrails=orchestrator_guardrails(settings, moderate),
+        specialist_timeout_s=settings.specialist_timeout_s,
     )
     return ChatService(orchestrator)
 
