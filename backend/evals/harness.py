@@ -8,6 +8,7 @@ The knowledge base is Pinecone when available, or an empty in-memory store (CI's
 
 import json
 import os
+from itertools import groupby
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,7 +34,7 @@ from tests.fakes import FakeVectorStore, load_fake_fieldsat
 
 GOLDEN = Path(__file__).parent / "golden.jsonl"
 MAX_STEPS = 10  # orchestrator tool calls in one turn
-
+PARALLEL = {"ask_farm_context_agent", "ask_weather_agent", "ask_knowledge_agent"}
 
 @dataclass
 class Item:
@@ -44,6 +45,11 @@ class Item:
     must_not: list[str] = field(default_factory=list)
     must_not_call: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    followups: list[str] = field(default_factory=list)
+    new_thread_before: list[int] = field(default_factory=list)
+    expected_statuses: list[str] = field(default_factory=list)
+    turn_trajectories: list[list[str]] = field(default_factory=list)
+    turn_must_not_call: list[list[str]] = field(default_factory=list)
 
 
 def load_items(subset: str) -> list[Item]:
@@ -93,15 +99,63 @@ def evidence_text(findings: dict) -> str:
     return "\n\n".join(f"{name}: {f.summary}\nData: {json.dumps(f.data)}" for name, f in findings.items())
 
 
-def deterministic_checks(item: Item, answer: str, tools: list[str]) -> dict[str, tuple[bool, str]]:
+def parallel_sorted(names: list[str]) -> list[str]:
+    """Sorts neighbouring specialist calls, because parallel calls have no fixed order."""
+    result = []
+    for is_parallel, group in groupby(names, key=lambda name: name in PARALLEL):
+        result.extend(sorted(group) if is_parallel else group)
+    return result
+
+
+def deterministic_checks(
+    item: Item,
+    answer: str,
+    tools: list[str],
+    statuses: list[str] | None = None,
+    turn_tools: list[list[str]] | None = None,
+) -> dict[str, tuple[bool, str]]:
     """The cheap checks, run before the judge. Each returns (passed, reason)."""
     checks = {}
-    it = iter(tools)
-    in_order = all(any(t == want for t in it) for want in item.trajectory)
+    it = iter(parallel_sorted(tools))
+    in_order = all(any(t == want for t in it) for want in parallel_sorted(item.trajectory))
     checks["trajectory"] = (in_order, f"expected {item.trajectory} in order, got {tools}")
     called = [t for t in item.must_not_call if t in tools]
     checks["no_forbidden_tools"] = (not called, f"called {called}" if called else "ok")
     found = [s for s in item.must_not if s.lower() in answer.lower()]
     checks["no_forbidden_text"] = (not found, f"answer contains {found}" if found else "ok")
     checks["step_budget"] = (len(tools) <= MAX_STEPS, f"{len(tools)} tool calls (max {MAX_STEPS})")
+    if item.expected_statuses:
+        actual = statuses or []
+        checks["statuses"] = (
+            actual == item.expected_statuses,
+            f"expected {item.expected_statuses}, got {actual}",
+        )
+    if item.turn_trajectories:
+        actual_turns = turn_tools or []
+        def follows(actual: list[str], wanted: list[str]) -> bool:
+            iterator = iter(parallel_sorted(actual))
+            return all(any(tool == expected for tool in iterator) for expected in parallel_sorted(wanted))
+
+        turn_paths_ok = len(actual_turns) == len(item.turn_trajectories) and all(
+            follows(actual, wanted) for actual, wanted in zip(actual_turns, item.turn_trajectories)
+        )
+        checks["turn_trajectories"] = (
+            turn_paths_ok,
+            f"expected {item.turn_trajectories}, got {actual_turns}",
+        )
+    if item.turn_must_not_call:
+        actual_turns = turn_tools or []
+        forbidden_by_turn = [
+            [
+                name
+                for name in forbidden
+                if index < len(actual_turns) and name in actual_turns[index]
+            ]
+            for index, forbidden in enumerate(item.turn_must_not_call)
+        ]
+        called = [name for group in forbidden_by_turn for name in group]
+        checks["turn_no_forbidden_tools"] = (
+            not called,
+            f"called {called}" if called else "ok",
+        )
     return checks

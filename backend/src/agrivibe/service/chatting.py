@@ -1,7 +1,7 @@
 from uuid import uuid4
 
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
 from agrivibe.agents.orchestrator.memory import FarmerContext
 from agrivibe.core.guardrails import start_recording
@@ -20,7 +20,21 @@ def tools_called(messages: list[BaseMessage]) -> list[str]:
         The tool names. A specialist's own tool calls are not here: they stay inside
         the specialist's run.
     """
-    return [call["name"] for message in messages if isinstance(message, AIMessage) for call in message.tool_calls]
+    skipped = {
+        message.tool_call_id
+        for message in messages
+        if isinstance(message, ToolMessage)
+        and message.status == "error"
+        and isinstance(message.content, str)
+        and message.content.startswith("Skipped: wait for the farmer's clarification")
+    }
+    return [
+        call["name"]
+        for message in messages
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+        if call.get("id") not in skipped
+    ]
 
 
 class ChatService:
@@ -63,16 +77,22 @@ class ChatService:
         if self.observability is not None:
             trace_id, tracer = self.observability.new_trace()
         events = start_recording()  # guardrails and tool errors append here during the run
+        config = run_config("chat", thread_id, tracer, user_id, self.tags)
         result = await self.orchestrator.ainvoke(
             # The empty findings clear the last question's evidence (see merge_findings).
             {"messages": [{"role": "user", "content": message}], "findings": {}},
-            run_config("chat", thread_id, tracer, user_id, self.tags),
+            config,
             context=FarmerContext(user_id=user_id),
         )
+        turn_messages = current_turn(result["messages"])
+        turn_tools = tools_called(turn_messages)
+        needs_clarification = "ask_clarification" in turn_tools
+        answer = result["messages"][-1].text
+        if not needs_clarification and result.get("clarification_count", 0):
+            await self.orchestrator.aupdate_state(config, {"clarification_count": 0})
         if self.observability is not None and trace_id is not None:
             self.observability.record_events(trace_id, events)
         missing = sorted({detail for name, detail in events if name == "specialist_missing"})
-        answer = result["messages"][-1].text
         if missing:
             labels = {
                 "weather": "weather information",
@@ -88,7 +108,9 @@ class ChatService:
             user_id=user_id,
             thread_id=thread_id,
             answer=answer,
-            tools_called=tools_called(current_turn(result["messages"])),
+            status="needs_clarification" if needs_clarification else "answered",
+            clarification=answer if needs_clarification else None,
+            tools_called=turn_tools,
             requirements=result.get("requirements"),
             findings=result.get("findings") or {},
             missing=missing,

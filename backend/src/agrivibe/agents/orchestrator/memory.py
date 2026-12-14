@@ -56,6 +56,7 @@ class AgriVibeState(AgentState):
 
     requirements: NotRequired[Requirements]
     findings: Annotated[dict[str, Finding], merge_findings]
+    clarification_count: NotRequired[int]
 
 
 @dynamic_prompt

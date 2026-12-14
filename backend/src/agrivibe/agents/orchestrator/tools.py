@@ -20,6 +20,8 @@ from agrivibe.core.guardrails import record
 
 logger = logging.getLogger(__name__)
 
+MAX_CLARIFICATION_QUESTIONS = 2
+
 
 def brief(task: str, requirements: Requirements | None) -> str:
     """Puts the saved requirements above the task, so every specialist works on the same field."""
@@ -63,6 +65,33 @@ def save_finding(name: str, finding: Finding, runtime: ToolRuntime) -> Command:
     })
 
 
+@tool(parse_docstring=True, return_direct=True)
+def ask_clarification(
+    question: str, runtime: ToolRuntime[FarmerContext, AgriVibeState]
+) -> Command:
+    """Ask the farmer one short question when a required detail is missing.
+
+    Call this by itself, before any specialist, and only for a missing field or crop
+    problem needed for a decision. Ask about the field first, then the crop problem.
+
+    Args:
+        question: One concise question for the farmer.
+    """
+    count = runtime.state.get("clarification_count", 0)
+    if count >= MAX_CLARIFICATION_QUESTIONS:
+        reply = (
+            "I still need the missing details to handle this safely. Please send the field "
+            "and the crop problem together in one message; I won't ask another follow-up."
+        )
+    else:
+        reply = question
+        count += 1
+    return Command(update={
+        "clarification_count": count,
+        "messages": [ToolMessage(reply, tool_call_id=runtime.tool_call_id, name="ask_clarification")],
+    })
+
+
 @tool(parse_docstring=True)
 def save_requirements(
     field_id: str, crop: str, problem: str, timeframe: str, runtime: ToolRuntime[FarmerContext, AgriVibeState]
@@ -81,6 +110,7 @@ def save_requirements(
         runtime.store.put(("farmers", runtime.context.user_id), "farm", {"field_id": field_id, "crop": crop})
     return Command(update={
         "requirements": requirements,
+        # "clarification_count": 0,
         "messages": [ToolMessage(f"Saved: {requirements}", tool_call_id=runtime.tool_call_id)],
     })
 

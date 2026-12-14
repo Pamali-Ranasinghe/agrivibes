@@ -1,12 +1,52 @@
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.store.base import BaseStore
 from langgraph.types import Checkpointer
 
 from agrivibe.agents.orchestrator.memory import AgriVibeState, FarmerContext, remember_the_farm
 from agrivibe.agents.orchestrator.prompts import SYSTEM_PROMPT
-from agrivibe.agents.orchestrator.tools import make_specialist_tools, save_requirements
+from agrivibe.agents.orchestrator.tools import ask_clarification, make_specialist_tools, save_requirements
 from agrivibe.core.mcp import FieldSat, pick_tools
+
+
+class ClarificationGate(AgentMiddleware):
+    """Prevents a specialist from running in the same model step as a clarification."""
+
+    blocked_tools = {
+        "save_requirements",
+        "ask_weather_agent",
+        "ask_farm_context_agent",
+        "ask_knowledge_agent",
+        "ask_advisory_agent",
+    }
+
+    @hook_config(can_jump_to=["end"])
+    def before_model(self, state, runtime):
+        """Ends the turn once a question has been asked."""
+        for message in reversed(state["messages"]):
+            if not isinstance(message, ToolMessage):
+                return None
+            if message.name == "ask_clarification":
+                return {"messages": [AIMessage(message.content)], "jump_to": "end"}
+        return None
+
+    async def awrap_tool_call(self, request, handler):
+        messages = request.state.get("messages", [])
+        current = messages[-1] if messages else None
+        is_clarifying = any(
+            call["name"] == "ask_clarification"
+            for call in getattr(current, "tool_calls", [])
+        )
+        if is_clarifying and request.tool_call["name"] in self.blocked_tools:
+            return ToolMessage(
+                content="Skipped: wait for the farmer's clarification before continuing.",
+                tool_call_id=request.tool_call["id"],
+                name=request.tool_call["name"],
+                status="error",
+            )
+        return await handler(request)
 
 
 def build_orchestrator(
@@ -45,6 +85,7 @@ def build_orchestrator(
     """
     tools = [
         *pick_tools(fieldsat.tools, "list_fields"),
+        ask_clarification,
         save_requirements,
         *make_specialist_tools(
             weather_agent, farm_context_agent, knowledge_agent, advisory_agent, timeout_s=specialist_timeout_s
@@ -54,7 +95,7 @@ def build_orchestrator(
         model,
         tools=tools,
         system_prompt=fieldsat.prompt(SYSTEM_PROMPT),
-        middleware=[*guardrails, remember_the_farm],
+        middleware=[ClarificationGate(), *guardrails, remember_the_farm],
         state_schema=AgriVibeState,
         context_schema=FarmerContext,
         checkpointer=checkpointer,

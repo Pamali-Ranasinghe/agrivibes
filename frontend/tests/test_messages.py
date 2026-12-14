@@ -52,6 +52,23 @@ def test_a_turn_with_no_tools_has_no_trace():
     assert messages.trace(Turn(message="Thanks", answer="You're welcome.", tools_called=[]), 0) == []
 
 
+def test_a_clarification_turn_is_shown_without_claiming_an_agent_ran():
+    turn = Turn(
+        message="Should I spray?",
+        answer="Which field is this about?",
+        tools_called=["ask_clarification"],
+        status="needs_clarification",
+        clarification="Which field is this about?",
+    )
+
+    shown = messages.turn_messages(turn, 0)
+
+    assert shown[1]["metadata"]["title"] == "Need one more detail"
+    assert shown[2]["metadata"]["title"] == "Asked a follow-up question"
+    assert shown[2]["content"] == "Which field is this about?"
+    assert shown[3]["content"] == "Which field is this about?"
+
+
 def test_sources_list_the_passages_with_their_page_score_and_a_quote():
     (sources,) = messages.source_list(TURN)
     assert sources["metadata"] == {"title": "Used 1 source", "status": "done"}

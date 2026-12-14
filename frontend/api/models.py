@@ -60,6 +60,8 @@ class Turn(BaseModel):
     message: str
     answer: str
     tools_called: list[str]
+    status: Literal["answered", "needs_clarification"] = "answered"
+    clarification: str | None = None
     requirements: dict[str, str] | None = None
     findings: dict[str, Finding] = {}
     seconds: float = 0.0

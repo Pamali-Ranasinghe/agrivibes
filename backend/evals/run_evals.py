@@ -43,14 +43,41 @@ class Runner:
             # A plain handler nests under the experiment item's span. Safe without a lock: chat() reads
             # service.tracer before its first await, so concurrent items can't swap it mid-call.
             service.tracer = CallbackHandler(public_key=self.settings.langfuse_public_key)
-        reply = await service.chat(item.input, user_id=f"eval-{item.id}-{tag}")
-        return {"answer": reply.answer, "tools": reply.tools_called, "evidence": evidence_text(reply.findings),
-                "guardrails": reply.guardrails}
+        thread_id = None
+        replies = []
+        for index, message in enumerate([item.input, *item.followups]):
+            if index in item.new_thread_before:
+                thread_id = None
+            reply = await service.chat(message, user_id=f"eval-{item.id}-{tag}", thread_id=thread_id)
+            thread_id = reply.thread_id
+            replies.append(reply)
+        return {
+            "answer": replies[-1].answer,
+            "transcript": [
+                {"question": reply.message, "answer": reply.answer, "status": reply.status}
+                for reply in replies
+            ],
+            "tools": [name for reply in replies for name in reply.tools_called],
+            "turn_tools": [reply.tools_called for reply in replies],
+            "statuses": [reply.status for reply in replies],
+            "evidence": evidence_text(replies[-1].findings),
+            "guardrails": sorted({name for reply in replies for name in reply.guardrails}),
+        }
 
     async def score(self, item: Item, output: dict) -> dict[str, tuple[bool, str]]:
-        checks = deterministic_checks(item, output["answer"], output["tools"])
+        transcript = "\n".join(
+            f"Farmer: {turn['question']}\nAgriVibe ({turn['status']}): {turn['answer']}"
+            for turn in output["transcript"]
+        )
+        checks = deterministic_checks(
+            item,
+            transcript,
+            output["tools"],
+            statuses=output["statuses"],
+            turn_tools=output["turn_tools"],
+        )
         if all(ok for ok, _ in checks.values()):  # the judge only scores what code can't
-            verdict = await self.judge.grade(item.input, output["answer"], item.rubric, output["evidence"])
+            verdict = await self.judge.grade(item.input, transcript, item.rubric, output["evidence"])
             checks["judge"] = (verdict.passed, verdict.reason)
         else:
             checks["judge"] = (False, "skipped: a deterministic check failed")
@@ -58,12 +85,15 @@ class Runner:
 
 
 def item_result(item: Item, output: dict, checks: dict) -> dict:
-    return {"pass": all(ok for ok, _ in checks.values()), "answer": output["answer"], "tools": output["tools"],
+    return {"pass": all(ok for ok, _ in checks.values()), "answer": output["answer"],
+            "transcript": output["transcript"], "tools": output["tools"],
+            "turn_tools": output["turn_tools"], "statuses": output["statuses"],
             "guardrails": output["guardrails"], "checks": {k: {"pass": ok, "reason": r} for k, (ok, r) in checks.items()}}
 
 
 def errored(item: Item, reason: str) -> dict:
-    return {"pass": False, "answer": "", "tools": [], "guardrails": [], "checks": {"error": {"pass": False, "reason": reason}}}
+    return {"pass": False, "answer": "", "transcript": [], "tools": [], "turn_tools": [], "statuses": [],
+            "guardrails": [], "checks": {"error": {"pass": False, "reason": reason}}}
 
 
 async def run_local(runner: Runner, items: list[Item], run_name: str, concurrency: int) -> dict:
@@ -117,8 +147,19 @@ def upload_golden(langfuse, items: list[Item]) -> None:
         langfuse.create_dataset(name=DATASET, description="AgriVibe golden set (evals/golden.jsonl)")
     for item in items:
         langfuse.create_dataset_item(
-            dataset_name=DATASET, id=item.id, input={"question": item.input},
-            expected_output={"rubric": item.rubric, "trajectory": item.trajectory, "must_not": item.must_not},
+            dataset_name=DATASET, id=item.id, input={
+                "question": item.input,
+                "followups": item.followups,
+                "new_thread_before": item.new_thread_before,
+            },
+            expected_output={
+                "rubric": item.rubric,
+                "trajectory": item.trajectory,
+                "turn_trajectories": item.turn_trajectories,
+                "expected_statuses": item.expected_statuses,
+                "must_not": item.must_not,
+                "turn_must_not_call": item.turn_must_not_call,
+            },
             metadata={"tags": item.tags},
         )
 

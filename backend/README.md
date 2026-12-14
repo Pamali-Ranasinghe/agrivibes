@@ -482,6 +482,34 @@ new conversation uses the saved field without asking.
 app would use database-backed versions, take `user_id` from the login, and check that a
 `thread_id` belongs to that user.
 
+### Case 5 · Ask First
+
+Before calling specialists, the orchestrator checks what the question needs:
+
+- Knowledge questions need no field or crop problem.
+- Field-state questions need a field.
+- Decisions need a field and the crop problem or symptom.
+
+If a required detail is missing, it calls `ask_clarification` alone. The response has
+`status: "needs_clarification"`, a short `clarification` string, and the same `thread_id`;
+send the farmer's reply with that thread ID to continue. Confirmed details in the thread
+and the farmer's saved field are reused. It asks no more than two clarification questions
+in a row; after the limit it tells the farmer to send the remaining details together.
+
+```json
+{
+  "message": "Should I spray?",
+  "thread_id": "same-thread-id",
+  "answer": "Which field is this about?",
+  "status": "needs_clarification",
+  "clarification": "Which field is this about?",
+  "tools_called": ["ask_clarification"]
+}
+```
+
+No specialist tool should appear in `tools_called` for this clarification turn. Once the
+required information is available, `status` is `"answered"` and the normal routing runs.
+
 ### Step 13 · The Advisory Agent
 
 `agents/advisory/` is the last box in the diagram. It has no tools: everything it may use

@@ -101,6 +101,9 @@ JavaScript keeps the URL in step with the open conversation and confirms a delet
 - **While the agents work**, a pending thought with a spinner shows in the chat.
 - **Suggestions** (`gr.Chatbot(examples=...)`) on the empty chat send a question straight away,
   including the demo fields that fail on purpose.
+- **Clarification turns** appear as a follow-up step in the same conversation. The backend's
+  `status: "needs_clarification"` and `clarification` fields are accepted by the UI model; no
+  specialist is shown as having run until the farmer supplies the missing detail.
 - **Light and dark mode** follow the system.
 
 The terminal gets one JSON line per turn:
