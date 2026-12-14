@@ -7,7 +7,6 @@ from api.models import Finding, Source
 # The orchestrator's tools, by the name the farmer should see.
 STEPS = {
     "list_fields": "Looked up your registered fields",
-    "ask_clarification": "Asked a follow-up question",
     "save_requirements": "Saved what you need to memory",
     "ask_weather_agent": "Weather agent",
     "ask_farm_context_agent": "Farm context agent",

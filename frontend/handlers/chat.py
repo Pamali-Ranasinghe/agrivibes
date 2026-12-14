@@ -54,7 +54,6 @@ def answer(question: str, thread_id: str | None, turns: list[Turn]):
     log_turn(
         thread_id=reply.thread_id,
         status="ok",
-        chat_status=reply.status,
         seconds=reply.seconds,
         field_id=reply.field_id,
         tools_called=reply.tools_called,

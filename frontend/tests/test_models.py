@@ -22,16 +22,3 @@ def test_a_turn_knows_its_field_and_every_source_it_cited():
     )
     assert turn.field_id == "SL-PADDY-MINNERIYA" and turn.sources == [passage]
     assert Turn(message="Hi", answer="Hello.", tools_called=[]).field_id is None
-
-
-def test_chat_turn_accepts_clarification_status_and_question():
-    turn = Turn(
-        message="Should I spray?",
-        answer="Which field is this about?",
-        tools_called=["ask_clarification"],
-        status="needs_clarification",
-        clarification="Which field is this about?",
-    )
-
-    assert turn.status == "needs_clarification"
-    assert turn.clarification == "Which field is this about?"

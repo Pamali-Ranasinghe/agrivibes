@@ -20,13 +20,8 @@ def trace(turn: Turn, n: int) -> list[dict]:
     agents = sum(1 for name in turn.tools_called if name in FINDING_OF or name == "ask_advisory_agent")
     missing = [FINDING_TITLES.get(name, name) for name, finding in turn.findings.items() if not finding.ok]
     parent = f"turn-{n}"
-    if turn.status == "needs_clarification":
-        title = "Need one more detail"
-    else:
-        title = f"Worked with {agents} agent{'s' if agents != 1 else ''}" if agents else "Checked your fields"
+    title = f"Worked with {agents} agent{'s' if agents != 1 else ''}" if agents else "Checked your fields"
     log = f"No data from {', '.join(missing)}" if missing else ""
-    if turn.status == "needs_clarification":
-        log = turn.clarification or turn.answer
     steps = [thought(title, id=parent, status="done", duration=round(turn.seconds), log=log)]
     for k, name in enumerate(turn.tools_called):
         step = {"id": f"{parent}-{k}", "parent_id": parent, "status": "done"}
@@ -38,8 +33,6 @@ def trace(turn: Turn, n: int) -> list[dict]:
             steps.append(thought(STEPS[name], " · ".join(part for part in parts if part), **step))
         elif name == "ask_advisory_agent":
             steps.append(thought(STEPS[name], "Weighed the evidence into the answer below.", **step))
-        elif name == "ask_clarification":
-            steps.append(thought(STEPS[name], turn.clarification or turn.answer, **step))
         else:
             steps.append(thought(STEPS.get(name, name), **step))
     return steps

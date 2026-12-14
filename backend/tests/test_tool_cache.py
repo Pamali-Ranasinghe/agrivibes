@@ -102,9 +102,7 @@ def test_case2_settings_reject_invalid_values(field, value):
         Settings(_env_file=None, openai_api_key="test-key", pinecone_api_key="test-key", **{field: value})
 
 
-def test_case2_settings_accept_defaults(monkeypatch):
-    monkeypatch.delenv("SPECIALIST_TIMEOUT_S", raising=False)
-    monkeypatch.delenv("TOOL_CACHE_TTL_S", raising=False)
+def test_case2_settings_accept_defaults():
     settings = Settings(_env_file=None, openai_api_key="test-key", pinecone_api_key="test-key")
 
     assert settings.specialist_timeout_s == 20
