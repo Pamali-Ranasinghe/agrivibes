@@ -8,8 +8,8 @@ The knowledge base is Pinecone when available, or an empty in-memory store (CI's
 
 import json
 import os
-from itertools import groupby
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -103,7 +103,8 @@ def parallel_sorted(names: list[str]) -> list[str]:
     """Sorts neighbouring specialist calls, because parallel calls have no fixed order."""
     result = []
     for is_parallel, group in groupby(names, key=lambda name: name in PARALLEL):
-        result.extend(sorted(group) if is_parallel else group)
+        items = list(group)
+        result.extend(sorted(items) if is_parallel else items)
     return result
 
 

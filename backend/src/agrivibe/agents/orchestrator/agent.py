@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.language_models import BaseChatModel
@@ -14,7 +16,7 @@ from agrivibe.core.mcp import FieldSat, pick_tools
 class ClarificationGate(AgentMiddleware):
     """Prevents a specialist from running in the same model step as a clarification."""
 
-    blocked_tools = {
+    blocked_tools: ClassVar[set[str]] = {
         "save_requirements",
         "ask_weather_agent",
         "ask_farm_context_agent",
