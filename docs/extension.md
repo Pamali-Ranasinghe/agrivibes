@@ -1,98 +1,111 @@
-# Extension design: Ask First (Case 5)
+# AgriVibe Extensions
 
-## Problem
+This extension implements two cases:
 
-A decision such as "Should I spray?" is not safe to answer when AgriVibe does not know
-which field or crop problem the farmer means. AgriVibe doesn't know which field or what's wrong with the crop. Running all the agents anyway would mean guessing or wasting effort on a vague question.
+- **Case 2: Slow and Broken Tools.** Time limits, missing-information reporting and a tool cache.
+- **Case 5: Ask First.** One short clarifying question before any specialist runs.
 
-## Behavior
+## 1. The problem
 
-| Question type | Required details before specialists run |
+**Slow and broken tools.** In the baseline, one slow tool makes the farmer wait for it, a broken tool can produce a confusing answer, and the same lookup runs again and again.
+
+**Missing details.** A question such as "Should I spray?" names no field and no crop problem. Running specialists on it wastes time and tokens, and invites a guess.
+
+## 2. Case 2 design
+
+### 2.1 Time limit per specialist
+
+Each specialist run is wrapped in `asyncio.wait_for` with `SPECIALIST_TIMEOUT_S` (default 20 seconds) in `agents/orchestrator/tools.py`. This includes the Advisory Agent. On timeout the run is cancelled, a finding with empty `data` is saved, and the orchestrator carries on. Specialists called in parallel each have their own limit.
+
+### 2.2 Reporting missing information
+
+A specialist that times out, raises, or returns no tool data records a `specialist_missing` event. `ChatService` turns these events into the `missing` list in the `/chat` response and appends a plain notice to the answer, for example "I couldn't retrieve the weather information."
+
+The notice is added by code, so it does not depend on the model remembering to say it.
+
+### 2.3 Tool cache
+
+`core/tool_cache.py` is agent middleware that caches `get_weather_context`, `get_satellite_analysis` and `search_knowledge`.
+
+- The key is the tool name plus its arguments. For FieldSat tools, the field ID comes from the runtime context, so one field's result is never served for another.
+- Entries live for `TOOL_CACHE_TTL_S` (default 60 seconds). `0` turns the cache off.
+- Results with `status="error"` are not stored.
+- The cache holds at most 1024 entries and drops the one closest to expiry when full.
+- It is shared by all farmers. This is acceptable because these results depend on the field or the query, not on who asks.
+
+### 2.4 Settings
+
+Both settings are validated by Pydantic: the timeout must be above 0 and the TTL must be 0 or more. An invalid value stops the app at startup with an error naming the setting.
+
+## 3. Case 5 design
+
+### 3.1 What each question type needs
+
+| Question type | Needed before specialists run |
 |---|---|
-| Knowledge ("what's the urea rate?") | None |
-| Field state ("is my field stressed?") | The field |
-| Decision ("should I spray?") | The field and the crop problem |
+| Knowledge | Nothing |
+| Field state | Field |
+| Decision | Field and crop problem |
 
-If a required detail is absent, the orchestrator calls `ask_clarification` alone. `/chat`
-returns `status: "needs_clarification"`, the short text in `clarification`, the answer,
-and the same `thread_id`. The farmer's reply on that thread is added to the conversation;
-the orchestrator can use earlier answers rather than asking for them again. The saved
-farmer field also counts as known. At most two consecutive clarification questions are
-allowed; after that, AgriVibe explains which details to send together instead of asking
-another question.
+A field saved from an earlier conversation counts as known.
 
-## Rules it follows
-If the farmer's field is already saved, it never asks about the field.
-It asks at most two questions in a row. After that, it tells the farmer which details to send all at once, so there's no endless loop.
+### 3.2 How the question is asked
 
-## How it's built
-A new tool, ask_clarification, ends the turn right away with the question (it's a "direct return" tool).
-ClarificationGate is a safety net. If the model wrongly tries to call a specialist in the same step as asking a question, the gate blocks it.
-A counter in the thread state tracks how many questions in a row were asked.
-The frontend just learned to display the new fields
+The orchestrator has an `ask_clarification` tool. It returns the question as the reply and ends the turn. `/chat` then returns `status: "needs_clarification"`, the question in `clarification`, and the `thread_id`. The farmer's reply on the same thread continues with the conversation history, so known details are not asked again.
 
-## Where it plugs in
+### 3.3 Guarantees enforced in code
 
-```mermaid
-flowchart LR
-    Farmer --> UI[Gradio chat]
-    UI -->|POST /chat, thread_id| API[Chat API]
-    API --> Service[ChatService]
-    Service --> Orchestrator
-    Orchestrator -->|required detail missing| Clarify[ask_clarification]
-    Clarify -->|status needs_clarification, same thread| UI
-    UI -->|reply with same thread_id| Orchestrator
-    Orchestrator -->|details complete| Save[save_requirements]
-    Save --> Specialists[Weather / Farm Context / FieldOracle]
-    Specialists --> Advisory[Advisory Agent]
-    Advisory --> UI
-    Store[(Saved farmer field)] --> Orchestrator
-    Checkpointer[(In-memory thread state)] --> Orchestrator
-```
+- **No specialist runs alongside a question.** `ClarificationGate` blocks `save_requirements` and every `ask_*` specialist if the model calls them in the same step as `ask_clarification`.
+- **At most two questions in a row.** `clarification_count` is kept in thread state. A third attempt returns a request to send the field and problem together, with no question. The count resets after a turn that does not ask for clarification.
 
-`AgriVibeState` stores the clarification count alongside the existing thread state.
-`ask_clarification` updates that count and is a direct-return tool, so the graph ends
-with the question instead of proceeding to a specialist. `ClarificationGate` also blocks
-specialist and requirement-saving tools if the model mistakenly requests them in the same
-tool-call batch. `ChatService` derives the API status from the tool call and clears an
-old clarification count after a normal answer.
+Deciding *whether* a detail is missing is left to the model, guided by the orchestrator prompt and tool description.
 
-The UI's response model accepts the new fields, and its evidence panel shows a follow-up
-step without implying a specialist ran. No new environment variable or database is
-required.
+## 4. Where it plugs into AgriVibe
 
-## Alternatives and trade-offs
+| File | Change |
+|---|---|
+| `config.py` | `specialist_timeout_s`, `tool_cache_ttl_s` |
+| `core/tool_cache.py` | New cache middleware |
+| `dependencies.py` | Builds the shared cache and passes the timeout to the orchestrator |
+| `agents/weather`, `agents/farm_context` | Accept the cache middleware |
+| `agents/orchestrator/tools.py` | Timeouts, missing findings, `ask_clarification` |
+| `agents/orchestrator/agent.py` | `ClarificationGate` |
+| `service/chatting.py` | Builds `missing`, `status` and `clarification` |
+| `models/chat.py` | New response fields |
 
-- **Ask the farmer to name an agent or call a new endpoint:** rejected; routing remains
-  the orchestrator's responsibility and the existing `/chat` thread contract is reused.
-- **Deterministic keyword parser:** rejected because recognizing crop problems and
-  interpreting follow-up answers from natural language would be brittle and duplicate
-  the orchestrator's language understanding.
-- **Persist paused threads in a database:** not included. The project baseline uses an
-  in-memory LangGraph checkpointer; a backend restart still loses pending clarification
-  threads, like other chat history.
-- **Two-question cap:** once the cap is reached, the system asks the farmer to provide
-  the missing details together. This avoids an unbounded clarification loop but may
-  require the farmer to restate a detail.
+The routing by question type is unchanged. Case 5 adds one check before it: are the needed details known?
 
-## Verification
+## 5. Guardrails and evaluation
 
-Focused tests cover a missing field, the field-then-problem sequence on one thread,
-the two-question cap, specialist suppression, response schema, and frontend display.
-The Case 5 golden items cover the acceptance examples and related variations, including
-multi-turn status and per-turn tool trajectories. Run from `backend/`:
+The baseline guardrails stay in place. The cache sits inside the specialist guardrails and `FieldSatReport`, so a cached result still passes back through them.
 
-```powershell
-uv run pytest tests/test_chat.py tests/test_eval_harness.py
-uv run python -m evals.run_evals --set case5 --runs 2 --no-langfuse
-```
+- **Unit and route tests:** `tests/test_tool_cache.py` covers cache hits, separate keys, errors, expiry and invalid settings. `tests/test_chat.py` covers failures, timeouts, the clarification flow, the two-question limit and blocked parallel calls.
+- **Golden set:** 9 items for Case 2 and 9 for Case 5 in `evals/golden.jsonl`.
 
-The frontend tests can be run from `frontend/`:
+Results are recorded in `docs/evaluation.md`.
 
-```powershell
-uv run pytest tests/test_models.py tests/test_messages.py tests/test_handlers.py
-```
+## 6. Alternatives considered
 
-Run the deployed-frontend manual scenarios and capture Langfuse trace links in
-`docs/evaluation.md` before treating the assignment's deployment evaluation requirement
-as complete.
+| Decision | Chosen | Alternative | Why |
+|---|---|---|---|
+| Time limit | Per specialist | One limit for the whole request | A request limit loses the findings that did arrive |
+| Cache level | Tool results | Whole answers | Answers depend on the conversation; tool results depend only on their inputs |
+| Cache storage | In memory | Redis | One backend worker, so another service adds cost without benefit |
+| Clarification | A tool plus middleware | LangGraph `interrupt()` | Keeps `/chat` as ordinary request and response |
+| Detecting gaps | The orchestrator model | A separate classifier or keyword rules | No extra model call, and keywords miss natural phrasing |
+
+## 7. Trade-offs
+
+- A short timeout answers sooner but drops more specialists. A long one is more complete but slower.
+- A longer cache lifetime saves calls but can serve older weather data.
+- Asking first avoids guesses but costs the farmer an extra message.
+- Letting the model judge what is missing is flexible but can vary between runs.
+
+## 8. Known limitation
+
+**8 second timer is not good for all the agents**
+An 8-second timeout is not sufficient for all agents. Based on my testing, agents typically take around 20–24 seconds to generate a response. With an 8-second limit, responses become inconsistent, and some agents time out before they can provide a proper answer.
+
+I think we should gradually increase the timeout as a first step, allowing agents enough time to complete their tasks and produce more reliable results as usage increases.
+
+**The time limit covers each specialist, not the whole request.** The orchestrator's own model calls have no limit from this setting, and specialists called one after another add their limits together. A turn can therefore take much longer than `SPECIALIST_TIMEOUT_S`. A request-wide deadline, shared out between the steps, would address this.
